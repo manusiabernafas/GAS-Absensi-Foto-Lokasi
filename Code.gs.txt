@@ -1,0 +1,144 @@
+function doGet() {
+  return HtmlService.createTemplateFromFile("Login").evaluate()
+    .setTitle("Absensi Kehadiran")
+    .setFaviconUrl('https://harianhalmahera.com/wp-content/uploads/2022/01/bg-finger.png')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function include(filename) {
+  return HtmlService.createHtmlOutputFromFile(filename).getContent();
+}
+
+function checkLogin(passwordInput) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet1");
+  const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues();
+
+  for (let i = 0; i < data.length; i++) {
+    if (data[i][3] == passwordInput) {
+      return {
+        status: true,
+        nama: data[i][0],
+        jabatan: data[i][1],
+        tempat: data[i][2]
+      };
+    }
+  }
+
+  return { status: false };
+}
+
+function uploadAbsen(data) {
+  const sheet3 = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet3");
+
+  const masukStart = toTimeOnly(sheet3.getRange("A2").getValue());
+  const masukEnd = toTimeOnly(sheet3.getRange("A3").getValue());
+  const pulangStart = toTimeOnly(sheet3.getRange("B2").getValue());
+  const pulangEnd = toTimeOnly(sheet3.getRange("B3").getValue());
+
+  const now = new Date();
+  const nowTimeOnly = new Date(0, 0, 0, now.getHours(), now.getMinutes());
+
+  let jenisAbsen = "";
+  let keterangan = "";
+
+  const sheet2 = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet2");
+
+  const dataAbsen = sheet2.getDataRange().getValues();
+  const today = Utilities.formatDate(now, Session.getScriptTimeZone(), "yyyy-MM-dd");
+
+  for (let i = 1; i < dataAbsen.length; i++) {
+    const row = dataAbsen[i];
+    const tanggalAbsen = Utilities.formatDate(new Date(row[0]), Session.getScriptTimeZone(), "yyyy-MM-dd");
+    const nama = row[1];
+    const jenis = row[4];
+
+    if (tanggalAbsen === today && nama === data.nama) {
+      if ((jenis === "Absen Masuk" && nowTimeOnly >= masukStart && nowTimeOnly <= masukEnd) ||
+          (jenis === "Absen Pulang" && nowTimeOnly >= pulangStart && nowTimeOnly <= pulangEnd)) {
+        return `⚠️ Anda sudah melakukan ${jenis} hari ini.`;
+      }
+    }
+  }
+
+  if (nowTimeOnly >= masukStart && nowTimeOnly <= masukEnd) {
+    jenisAbsen = "Absen Masuk";
+    const selisih = Math.floor((nowTimeOnly.getTime() - masukEnd.getTime()) / (1000 * 60));
+    keterangan = selisih > 0 ? `Telat ${selisih} menit` : "Tepat Waktu";
+  } else if (nowTimeOnly >= pulangStart && nowTimeOnly <= pulangEnd) {
+    jenisAbsen = "Absen Pulang";
+    const idealPulang = new Date(0, 0, 0, 16, 0);
+    if (nowTimeOnly < idealPulang) {
+      const lebihAwal = Math.floor((idealPulang.getTime() - nowTimeOnly.getTime()) / (1000 * 60));
+      keterangan = `Pulang lebih awal ${lebihAwal} menit`;
+    } else if (nowTimeOnly > pulangEnd) {
+      const lembur = Math.floor((nowTimeOnly.getTime() - pulangEnd.getTime()) / (1000 * 60));
+      keterangan = `Lembur ${lembur} menit`;
+    } else {
+      keterangan = "Tepat Waktu";
+    }
+  } else {
+    const formatJam = (date) => Utilities.formatDate(date, Session.getScriptTimeZone(), "HH:mm");
+    const info = `⏰ Waktu Absen Diizinkan:<br>- Masuk: ${formatJam(masukStart)} - ${formatJam(masukEnd)}<br>- Pulang: ${formatJam(pulangStart)} - ${formatJam(pulangEnd)}`;
+    return `❌ Absen di luar jam yang diizinkan!<br><br>${info}`;
+  }
+
+  // Lokasi
+  let alamatLengkap = "Lokasi tidak tersedia";
+  if (data.lat && data.lng) {
+    const geo = Maps.newGeocoder().reverseGeocode(data.lat, data.lng);
+    if (geo && geo.results && geo.results[0]) {
+      alamatLengkap = `${data.lat}, ${data.lng} - ${geo.results[0].formatted_address}`;
+    } else {
+      alamatLengkap = `${data.lat}, ${data.lng}`;
+    }
+  }
+
+  // Upload gambar
+  const folderName = "Foto Absensi";
+  const imageData = data.imageData.replace(/^data:image\/png;base64,/, "");
+  const blob = Utilities.newBlob(Utilities.base64Decode(imageData), 'image/png', data.nama + "_" + new Date().toISOString() + ".png");
+
+  const folder = getOrCreateFolderByName(folderName);
+  const file = folder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const linkGambar = file.getUrl();
+
+  if (sheet2.getLastRow() === 0) {
+    sheet2.appendRow(["Waktu Absen", "Nama", "Jabatan", "Tempat Tugas", "Jenis Absen", "Keterangan", "Link Gambar", "Lokasi"]);
+  }
+
+  sheet2.appendRow([
+    now,
+    data.nama,
+    data.jabatan,
+    data.tempat,
+    jenisAbsen,
+    keterangan,
+    linkGambar,
+    alamatLengkap
+  ]);
+
+  const lastRow = sheet2.getLastRow();
+  const jenisAbsenCell = sheet2.getRange(lastRow, 5);
+  const keteranganCell = sheet2.getRange(lastRow, 6);
+
+  if (jenisAbsen === "Absen Masuk") {
+    jenisAbsenCell.setBackground("#d4edda");
+    keteranganCell.setBackground(keterangan.includes("Tepat Waktu") ? "#d4edda" : "#f8d7da");
+  } else {
+    jenisAbsenCell.setBackground("#cce5ff");
+    keteranganCell.setBackground(keterangan.includes("Tepat Waktu") ? "#cce5ff" : "#f8d7da");
+  }
+
+  return `✅ ${jenisAbsen} berhasil dicatat!<br>📌 Keterangan: Anda ${keterangan}`;
+}
+
+function toTimeOnly(dateObj) {
+  return new Date(0, 0, 0, dateObj.getHours(), dateObj.getMinutes());
+}
+
+function getOrCreateFolderByName(name) {
+  const folders = DriveApp.getFoldersByName(name);
+  return folders.hasNext() ? folders.next() : DriveApp.createFolder(name);
+}
